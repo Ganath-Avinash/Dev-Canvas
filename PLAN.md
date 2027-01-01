@@ -63,12 +63,14 @@ Confirmed by Luna: **6 weeks, solo, AWS free tier for the demo, Docker Compose f
 |---|---|---|---|
 | 1 | **1. Foundations + minimal product** | Monorepo, CI, Compose, tenants and boards, tldraw + Yjs live sync, live cursors, snapshot persistence. Two browsers edit one board | **Done** |
 | 2 | **2. Distributed backend** | 2 gateways behind nginx, Redis pub/sub fan-out, tenant isolation, Redis token-bucket baseline, Prometheus metrics | **Done** (see gaps below) |
-| 3 | **3. Limiter framework + adaptive limiter** | Sliding window and max-min fair behind the `Limiter` interface; adaptive limiter (guarantee, pool, EWMA demand, reclamation); property tests | Next |
+| 3 | **3. Limiter framework + adaptive limiter** | Sliding window and max-min fair behind the `Limiter` interface; adaptive limiter (guarantee, pool, EWMA demand, reclamation); property tests | **Done** |
 | 4 | **4. Workloads + experiment harness** | Generators for steady, bursty, idle-then-return, noisy-neighbour; one script runs every algorithm x workload and writes CSV and plots | |
 | 5 | **5. Experiments + AWS** | 10+ runs per cell with confidence intervals, ablations, central vs local-cache enforcement; demo deployed on AWS, Grafana dashboard | |
 | 6 | **6. Paper + polish** | Full paper draft, README with results chart, recovery demo, buffer | |
 
 Write the paper's related-work section alongside Phase 3 to 5, not at the end. If time runs short, cut: local-cache study, presence-class policy, AWS confirmation run. Never cut the harness or baselines.
+
+**Phase 3 notes:** all four limiters live in `packages/limiter` behind one interface and run on an injectable clock, with a seeded Poisson generator (`sim.ts`) that Phase 4 extends. Tests check the guarantee (zero violations next to a 1000/s flooder, 5 seeds), the capacity bound, borrowing, fairness among borrowers, and reclamation within two epochs. Not done yet: the gateway still uses the token bucket (adaptive needs per-tenant guarantees wired in from tenant config), the Redis-backed versions of the new limiters, and the class-aware presence policy.
 
 **Known gaps in Phases 1 and 2 (carry into later weeks):**
 - Kill-an-instance recovery is not yet tested end to end (clients reconnect through y-websocket, but no test kills a gateway).
