@@ -98,7 +98,16 @@ export class Room {
     }, this.h.persistDelayMs);
   }
 
+  private discarded = false;
+  /** Drop the room without persisting, so a deleted board cannot be written back. */
+  discard() {
+    this.discarded = true;
+    if (this.persistTimer) clearTimeout(this.persistTimer);
+    this.persistTimer = null;
+  }
+
   async flush() {
+    if (this.discarded) return;
     await this.h.store.saveState(this.key, Y.encodeStateAsUpdate(this.doc));
   }
 
@@ -126,11 +135,16 @@ export class Room {
     return this.conns.size === 0;
   }
 
-  /** Apply one client message. Limiter decisions happen before this is called. */
-  handle(ws: WebSocket, data: Uint8Array) {
+  /**
+   * Apply one client message. Limiter decisions happen before this is called.
+   * A read-only connection may ask for state (sync step 1) and send presence, but its
+   * document writes (sync step 2 and updates) are dropped.
+   */
+  handle(ws: WebSocket, data: Uint8Array, readOnly = false) {
     const dec = decoding.createDecoder(data);
     const type = decoding.readVarUint(dec);
     if (type === MSG_SYNC) {
+      if (readOnly && decoding.peekVarUint(dec) !== 0) return;
       const enc = encoding.createEncoder();
       encoding.writeVarUint(enc, MSG_SYNC);
       syncProtocol.readSyncMessage(dec, enc, this.doc, ws);
@@ -140,9 +154,14 @@ export class Room {
     }
   }
 
-  async destroy() {
+  /** Close every local socket, for example when the board is deleted. */
+  closeAll(code: number, reason: string) {
+    for (const ws of this.conns.keys()) ws.close(code, reason);
+  }
+
+  async destroy(persist = true) {
     if (this.persistTimer) clearTimeout(this.persistTimer);
-    await this.flush();
+    if (persist) await this.flush();
     if (this.h.sub) await this.h.sub.unsubscribe(this.channel);
     this.awareness.destroy();
     this.doc.destroy();
