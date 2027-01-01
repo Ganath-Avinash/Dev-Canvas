@@ -83,7 +83,8 @@ export class Room {
     encoding.writeVarString(enc, this.h.instanceId);
     encoding.writeUint8(enc, kind);
     encoding.writeVarUint8Array(enc, payload);
-    void this.h.pub.publish(this.channel, Buffer.from(encoding.toUint8Array(enc)));
+    // A failed publish (Redis down, or closing) must not become an unhandled rejection that kills the process.
+    this.h.pub.publish(this.channel, Buffer.from(encoding.toUint8Array(enc))).catch(() => {});
   }
 
   private broadcast(msg: Uint8Array, except: unknown) {
