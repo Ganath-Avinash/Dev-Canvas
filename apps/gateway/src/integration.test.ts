@@ -117,17 +117,54 @@ describe.skipIf(!REDIS)('gateway cluster', () => {
 });
 
 describe('rate limiting at the gateway', () => {
-  it('drops messages over budget and notifies the client', async () => {
-    const gw = await buildGateway({ secret: SECRET, store: new MemoryStore(), limiter: new TokenBucketLimiter({ capacity: 3, refillPerSec: 0.001 }) });
+  it('queues over-budget document ops and delivers all of them, in order, to a peer', async () => {
+    const gw = await buildGateway({ secret: SECRET, store: new MemoryStore(), limiter: new TokenBucketLimiter({ capacity: 3, refillPerSec: 40 }) });
+    await gw.app.listen({ port: 0 });
+    const port = (gw.app.server.address() as { port: number }).port;
+    const sender = new Client(`ws://127.0.0.1:${port}/ws/x?token=${tokenFor('t')}`);
+    const peer = new Client(`ws://127.0.0.1:${port}/ws/x?token=${tokenFor('t')}`);
+    await Promise.all([sender.opened(), peer.opened()]);
+    await sleep(300);
+    for (let i = 0; i < 12; i++) sender.doc.getMap('m').set(`k${i}`, i);
+    await sleep(100);
+    expect(sender.limited).toBeGreaterThan(0); // told it is being throttled
+    expect(Object.keys(peer.doc.getMap('m').toJSON()).length).toBeLessThan(12); // not all through yet
+    await sleep(1200);
+    expect(peer.doc.getMap('m').toJSON()).toEqual(sender.doc.getMap('m').toJSON()); // nothing lost
+    expect(Object.keys(peer.doc.getMap('m').toJSON()).length).toBe(12);
+    sender.close(); peer.close();
+    await gw.close();
+  });
+
+  it('disconnects a client whose queue overflows so it can resync', async () => {
+    const gw = await buildGateway({
+      secret: SECRET, store: new MemoryStore(), maxQueuedMessages: 3,
+      limiter: new TokenBucketLimiter({ capacity: 1, refillPerSec: 0.01 }),
+    });
     await gw.app.listen({ port: 0 });
     const port = (gw.app.server.address() as { port: number }).port;
     const c = new Client(`ws://127.0.0.1:${port}/ws/x?token=${tokenFor('t')}`);
     await c.opened();
+    const closed = new Promise<number>((res) => c.ws.on('close', (code) => res(code)));
     await sleep(100);
     for (let i = 0; i < 10; i++) c.doc.getMap('m').set(`k${i}`, i);
-    await sleep(300);
-    expect(c.limited).toBeGreaterThan(0);
-    c.close();
+    expect(await closed).toBe(1013);
+    await gw.close();
+  });
+
+  it('fails open when the limiter backend throws', async () => {
+    const broken = { name: 'broken', admit: async () => { throw new Error('redis down'); } };
+    const gw = await buildGateway({ secret: SECRET, store: new MemoryStore(), limiter: broken });
+    await gw.app.listen({ port: 0 });
+    const port = (gw.app.server.address() as { port: number }).port;
+    const a = new Client(`ws://127.0.0.1:${port}/ws/x?token=${tokenFor('t')}`);
+    const b = new Client(`ws://127.0.0.1:${port}/ws/x?token=${tokenFor('t')}`);
+    await Promise.all([a.opened(), b.opened()]);
+    await sleep(200);
+    a.doc.getMap('m').set('k', 1);
+    await sleep(200);
+    expect(b.doc.getMap('m').get('k')).toBe(1);
+    a.close(); b.close();
     await gw.close();
   });
 });

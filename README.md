@@ -34,7 +34,14 @@ npm run typecheck
 |---|---|
 | `apps/web` | React + tldraw client, Yjs binding, live cursors |
 | `apps/gateway` | Fastify WebSocket gateway: auth, rooms, Redis relay, limiter hook, metrics |
-| `packages/limiter` | `Limiter` interface, in-memory and Redis (Lua) token bucket |
+| `packages/limiter` | `Limiter` interface: token bucket, sliding window, max-min fair, adaptive (in-memory and Redis/Lua), class-aware wrapper, seeded workload simulator |
 | `packages/shared` | Shared types |
 | `deploy/` | Dockerfiles, Compose, nginx, Prometheus |
 | `bench/` | Workload generator and experiments (Phase 4) |
+
+## Choosing a rate limiter
+
+```bash
+LIMITER=adaptive CAPACITY_PER_SEC=400 GUARANTEES='{"acme":100}' DEFAULT_GUARANTEE_PER_SEC=20 npm run dev:gateway
+```
+`LIMITER` is `token-bucket`, `sliding-window`, `max-min` or `adaptive`. With `REDIS_URL` set, decisions are shared across gateways.

@@ -7,8 +7,13 @@ x-gateway: &gateway
     REDIS_URL: redis://redis:6379
     DATABASE_URL: postgres://dc:dc@postgres:5432/dc
     JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
+    LIMITER: ${LIMITER:-adaptive}            # token-bucket | sliding-window | max-min | adaptive
+    CAPACITY_PER_SEC: ${CAPACITY_PER_SEC:-400}
+    DEFAULT_GUARANTEE_PER_SEC: ${DEFAULT_GUARANTEE_PER_SEC:-20}
+    GUARANTEES: ${GUARANTEES:-{}}
     RATE_CAPACITY: ${RATE_CAPACITY:-200}
     RATE_REFILL_PER_SEC: ${RATE_REFILL_PER_SEC:-100}
+    PRESENCE_RATE_PER_SEC: ${PRESENCE_RATE_PER_SEC:-30}
     NODE_ENV: development
 
 services:

@@ -1,5 +1,5 @@
 import { Redis } from 'ioredis';
-import { RedisTokenBucketLimiter, TokenBucketLimiter } from '@dev-canvas/limiter';
+import { createLimiter, type LimiterKind } from '@dev-canvas/limiter';
 import { buildGateway } from './server';
 import { MemoryStore, PgStore } from './store';
 
@@ -12,10 +12,20 @@ if (env.NODE_ENV === 'production' && secret === 'dev-secret-change-me') throw ne
 let store = new MemoryStore() as MemoryStore | PgStore;
 if (env.DATABASE_URL) { const pg = new PgStore(env.DATABASE_URL); await pg.init(); store = pg; }
 
-const cfg = { capacity: num(env.RATE_CAPACITY, 200), refillPerSec: num(env.RATE_REFILL_PER_SEC, 100) };
-const limiter = env.REDIS_URL
-  ? new RedisTokenBucketLimiter(new Redis(env.REDIS_URL), cfg)
-  : new TokenBucketLimiter(cfg);
+// LIMITER picks the algorithm. Capacity and guarantees only matter for max-min and adaptive.
+const kind = (env.LIMITER ?? 'token-bucket') as LimiterKind;
+const limiter = createLimiter({
+  kind,
+  redis: env.REDIS_URL ? new Redis(env.REDIS_URL) : undefined,
+  capacityPerSec: num(env.CAPACITY_PER_SEC, 400),
+  perTenantRatePerSec: num(env.RATE_REFILL_PER_SEC, 100),
+  burst: num(env.RATE_CAPACITY, 200),
+  guarantees: env.GUARANTEES ? JSON.parse(env.GUARANTEES) : {}, // e.g. {"acme":100,"globex":50}
+  defaultGuaranteePerSec: num(env.DEFAULT_GUARANTEE_PER_SEC, 20),
+  epochMs: num(env.EPOCH_MS, 100),
+  presenceRatePerSec: num(env.PRESENCE_RATE_PER_SEC, 30),
+  presenceBurst: num(env.PRESENCE_BURST, 60),
+});
 
 const gw = await buildGateway({
   secret, store, limiter,

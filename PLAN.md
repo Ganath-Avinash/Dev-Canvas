@@ -70,11 +70,12 @@ Confirmed by Luna: **6 weeks, solo, AWS free tier for the demo, Docker Compose f
 
 Write the paper's related-work section alongside Phase 3 to 5, not at the end. If time runs short, cut: local-cache study, presence-class policy, AWS confirmation run. Never cut the harness or baselines.
 
-**Phase 3 notes:** all four limiters live in `packages/limiter` behind one interface and run on an injectable clock, with a seeded Poisson generator (`sim.ts`) that Phase 4 extends. Tests check the guarantee (zero violations next to a 1000/s flooder, 5 seeds), the capacity bound, borrowing, fairness among borrowers, and reclamation within two epochs. Not done yet: the gateway still uses the token bucket (adaptive needs per-tenant guarantees wired in from tenant config), the Redis-backed versions of the new limiters, and the class-aware presence policy.
+**Phase 3 notes:** all four limiters implement one `Limiter` interface, run on an injectable clock, and have Redis-backed versions (one Lua call per decision, counters shared by every gateway). The gateway picks one with `LIMITER=token-bucket|sliding-window|max-min|adaptive`, with per-tenant guarantees from `GUARANTEES` (JSON) and a default for new tenants from `DEFAULT_GUARANTEE_PER_SEC`. Cursor updates get their own small budget so they never use up document capacity. Document operations over the limit wait in a per-connection queue and are retried in order; if the queue overflows the client is disconnected and resyncs. If the limiter backend fails the gateway fails open. Tests cover the guarantee (zero violations next to a 1000/s flooder), the capacity bound, borrowing, fairness among borrowers, reclamation within two epochs, and the same checks through two limiter instances sharing Redis.
+
+Limits to state in the paper: presence is budgeted separately, so it is outside the adaptive capacity accounting. Unlisted tenants get the default guarantee, so guarantees can be oversubscribed if more tenants appear than capacity / default allows. Demand estimates come from the previous epoch's shared counts, so a tenant created mid-epoch on another gateway is protected from the next epoch on.
 
 **Known gaps in Phases 1 and 2 (carry into later weeks):**
 - Kill-an-instance recovery is not yet tested end to end (clients reconnect through y-websocket, but no test kills a gateway).
-- Rate-limited document ops are dropped and the client is notified; Yjs re-sync heals them, but a proper retry queue belongs in Phase 3.
 - `/auth/dev-login` lets anyone mint a token for any tenant. Fine for development, replace before a public demo.
 - The Docker images and Compose file are written and YAML-checked but were not built in the sandbox (no Docker daemon there). Run `npm run up` once to confirm.
 - Persistence is a debounced snapshot (0.5 s), so a crash can lose the last half second.

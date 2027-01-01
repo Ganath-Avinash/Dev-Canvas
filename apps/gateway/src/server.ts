@@ -4,7 +4,7 @@ import websocket from '@fastify/websocket';
 import { randomUUID } from 'node:crypto';
 import { Redis } from 'ioredis';
 import type { Limiter } from '@dev-canvas/limiter';
-import type { BoardInfo } from '@dev-canvas/shared';
+import type { BoardInfo, MessageClass } from '@dev-canvas/shared';
 import { signToken, verifyToken } from './auth';
 import { Room } from './rooms';
 import { classify } from './rooms';
@@ -19,6 +19,8 @@ export interface GatewayOptions {
   instanceId?: string;
   devLogin?: boolean;
   persistDelayMs?: number;
+  /** Max document ops queued per connection while rate limited. Beyond it the client is disconnected and resyncs. */
+  maxQueuedMessages?: number;
 }
 
 export interface Gateway {
@@ -30,6 +32,7 @@ const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 export async function buildGateway(opts: GatewayOptions): Promise<Gateway> {
   const instanceId = opts.instanceId ?? randomUUID();
+  const maxQueue = opts.maxQueuedMessages ?? 2000;
   const app = Fastify({ logger: false });
   await app.register(cors, { origin: true });
   await app.register(websocket, { options: { maxPayload: 2 * 1024 * 1024 } });
@@ -98,22 +101,78 @@ export async function buildGateway(opts: GatewayOptions): Promise<Gateway> {
       wsConnections.inc();
       room.addConn(ws);
 
-      ws.on('message', async (raw: Buffer) => {
-        const data = new Uint8Array(raw);
-        const cls = classify(data);
+      // Document operations that hit the limit wait in a per-connection queue and are
+      // retried in order. Presence is droppable: the next cursor update supersedes it.
+      const queue: Uint8Array[] = [];
+      let timer: NodeJS.Timeout | null = null;
+      let notified = false;
+      let chain: Promise<void> = Promise.resolve();
+      let closed = false;
+
+      const decide = async (cls: MessageClass) => {
         const t0 = process.hrtime.bigint();
-        const res = await opts.limiter.admit({ tenantId: claims.tenantId, class: cls });
-        limiterLatency.observe(Number(process.hrtime.bigint() - t0) / 1e9);
-        messages.inc({ tenant: claims.tenantId, class: cls, outcome: res.allowed ? 'allowed' : 'rejected' });
-        if (!res.allowed) {
-          // Baseline behaviour: drop and tell the client. Yjs re-sync heals dropped doc ops.
-          if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'rate-limited', class: cls, retryAfterMs: res.retryAfterMs }));
+        try {
+          return await opts.limiter.admit({ tenantId: claims.tenantId, class: cls });
+        } catch {
+          // Limiter backend down (for example Redis): fail open rather than freeze every board.
+          messages.inc({ tenant: claims.tenantId, class: cls, outcome: 'limiter-error' });
+          return { allowed: true, retryAfterMs: 0, reason: 'ok' as const };
+        } finally {
+          limiterLatency.observe(Number(process.hrtime.bigint() - t0) / 1e9);
+        }
+      };
+      const apply = (data: Uint8Array) => { try { room.handle(ws, data); } catch { ws.close(1003, 'bad message'); } };
+      const schedule = (ms: number) => {
+        if (timer || closed) return;
+        timer = setTimeout(() => { timer = null; chain = chain.then(drain); }, Math.max(10, Math.min(ms, 1000)));
+      };
+      const drain = async () => {
+        while (queue.length && !closed) {
+          const res = await decide('doc-op');
+          if (!res.allowed) { schedule(res.retryAfterMs); return; }
+          messages.inc({ tenant: claims.tenantId, class: 'doc-op', outcome: 'retried' });
+          apply(queue.shift()!);
+        }
+        if (!queue.length) notified = false;
+      };
+      const enqueue = (data: Uint8Array, retryAfterMs: number) => {
+        if (queue.length >= maxQueue) { ws.close(1013, 'overloaded'); return; }
+        queue.push(data);
+        messages.inc({ tenant: claims.tenantId, class: 'doc-op', outcome: 'queued' });
+        if (!notified && ws.readyState === 1) {
+          notified = true;
+          ws.send(JSON.stringify({ type: 'rate-limited', retryAfterMs, queued: queue.length }));
+        }
+        schedule(retryAfterMs);
+      };
+
+      const onMessage = async (data: Uint8Array) => {
+        const cls = classify(data);
+        if (cls === 'presence') {
+          const res = await decide(cls);
+          messages.inc({ tenant: claims.tenantId, class: cls, outcome: res.allowed ? 'allowed' : 'dropped' });
+          if (res.allowed) apply(data);
           return;
         }
-        try { room.handle(ws, data); } catch { ws.close(1003, 'bad message'); }
+        if (queue.length > 0 || timer) { enqueue(data, 0); return; } // keep order behind earlier ops
+        const res = await decide(cls);
+        if (res.allowed) {
+          messages.inc({ tenant: claims.tenantId, class: cls, outcome: 'allowed' });
+          apply(data);
+        } else {
+          enqueue(data, res.retryAfterMs);
+        }
+      };
+
+      ws.on('message', (raw: Buffer) => {
+        const data = new Uint8Array(raw);
+        chain = chain.then(() => onMessage(data)).catch(() => {});
       });
 
       ws.on('close', async () => {
+        closed = true;
+        if (timer) clearTimeout(timer);
+        queue.length = 0;
         wsConnections.dec();
         if (room.removeConn(ws)) {
           rooms.delete(room.key);
