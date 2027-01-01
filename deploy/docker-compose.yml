@@ -1,0 +1,41 @@
+# One-command stack: docker compose -f deploy/docker-compose.yml up --build
+# Web + API on http://localhost:8080, Grafana on :3000 (admin/admin), Prometheus on :9090.
+x-gateway: &gateway
+  build: { context: .., dockerfile: deploy/Dockerfile.gateway }
+  depends_on: { redis: { condition: service_healthy }, postgres: { condition: service_healthy } }
+  environment: &gw-env
+    REDIS_URL: redis://redis:6379
+    DATABASE_URL: postgres://dc:dc@postgres:5432/dc
+    JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
+    RATE_CAPACITY: ${RATE_CAPACITY:-200}
+    RATE_REFILL_PER_SEC: ${RATE_REFILL_PER_SEC:-100}
+    NODE_ENV: development
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment: { POSTGRES_USER: dc, POSTGRES_PASSWORD: dc, POSTGRES_DB: dc }
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U dc"], interval: 3s, retries: 20 }
+  redis:
+    image: redis:7-alpine
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 3s, retries: 20 }
+  gateway1:
+    <<: *gateway
+    environment: { <<: *gw-env, INSTANCE_ID: gw1 }
+  gateway2:
+    <<: *gateway
+    environment: { <<: *gw-env, INSTANCE_ID: gw2 }
+  web:
+    build: { context: .., dockerfile: deploy/Dockerfile.web }
+    ports: ["8080:80"]
+    depends_on: [gateway1, gateway2]
+  prometheus:
+    image: prom/prometheus:v2.55.0
+    volumes: [./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro]
+    ports: ["9090:9090"]
+  grafana:
+    image: grafana/grafana:11.3.0
+    ports: ["3000:3000"]
+    environment: { GF_SECURITY_ADMIN_PASSWORD: admin }
+volumes: { pgdata: {} }

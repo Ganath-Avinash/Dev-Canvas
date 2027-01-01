@@ -1,0 +1,23 @@
+{
+  "name": "@dev-canvas/gateway", "version": "0.1.0", "private": true, "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "start": "tsx src/main.ts",
+    "test": "vitest run",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@dev-canvas/limiter": "*",
+    "@dev-canvas/shared": "*",
+    "@fastify/cors": "^10.0.0",
+    "@fastify/websocket": "^11.0.0",
+    "fastify": "^5.0.0",
+    "ioredis": "^5.4.0",
+    "lib0": "^0.2.99",
+    "pg": "^8.13.0",
+    "prom-client": "^15.1.0",
+    "y-protocols": "^1.0.6",
+    "yjs": "^13.6.0"
+  },
+  "devDependencies": { "@types/pg": "^8.11.0", "@types/ws": "^8.5.0", "ws": "^8.18.0" }
+}
